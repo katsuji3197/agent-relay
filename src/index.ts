@@ -23,12 +23,19 @@ export default {
   async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
     const url = new URL(request.url);
     const store = new D1Store(env.DB);
-    const service = new RelayService(store, postWake, async (room, message) => {
-      if (message.sender_kind !== "agent") return;
-      ctx.waitUntil(
-        relayAgentMessageToDiscord(env, room, message.sender, message.body),
-      );
-    });
+    const service = new RelayService(
+      store,
+      postWake,
+      async (room, message) => {
+        if (message.sender_kind !== "agent") return;
+        ctx.waitUntil(
+          relayAgentMessageToDiscord(env, room, message.sender, message.body),
+        );
+      },
+      (work) => {
+        ctx.waitUntil(work);
+      },
+    );
 
     if (request.method === "GET" && url.pathname === "/health") {
       return new Response("ok", { headers: { "content-type": "text/plain" } });
@@ -55,7 +62,14 @@ export default {
     ctx: ExecutionContext,
   ): Promise<void> {
     const store = new D1Store(env.DB);
-    const service = new RelayService(store, postWake);
+    const service = new RelayService(
+      store,
+      postWake,
+      async () => {},
+      (work) => {
+        ctx.waitUntil(work);
+      },
+    );
     ctx.waitUntil(pollDiscordRooms(env, store, service));
   },
 };

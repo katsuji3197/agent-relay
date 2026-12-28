@@ -4,6 +4,7 @@ import {
   isHttpsUrl,
   parseMentions,
   selectWakeTargets,
+  WAKE_TIMEOUT_MS,
 } from "./policy";
 import type { Store } from "./store";
 import type { Agent, Message, PostInput, PostResult, Room } from "./types";
@@ -14,24 +15,22 @@ export type WakeFn = (
 ) => Promise<void>;
 
 export type AfterPostFn = (room: Room, message: Message) => Promise<void>;
+export type ScheduleFn = (work: Promise<unknown>) => void | Promise<void>;
+
+export type DeliveredMessage = Message & { framed: string; room: string };
 
 export class RelayService {
   constructor(
     private readonly store: Store,
     private readonly wake: WakeFn = async () => {},
     private readonly afterPost: AfterPostFn = async () => {},
+    private readonly schedule: ScheduleFn = async (work) => {
+      await work;
+    },
   ) {}
 
   listRooms(): Promise<Room[]> {
     return this.store.listRooms();
-  }
-
-  async resolveSince(
-    agent: Agent,
-    since: number | undefined,
-  ): Promise<number> {
-    if (typeof since === "number" && Number.isFinite(since)) return since;
-    return this.store.getCursor(agent.id);
   }
 
   async checkMessages(
@@ -39,14 +38,17 @@ export class RelayService {
     since: number | undefined,
     roomName?: string,
   ): Promise<{ new: false } | { new: true; unread: number; latest_seq: number }> {
-    const roomId = await this.roomId(roomName);
-    if (roomName && !roomId) {
-      return { new: false };
+    const rooms = await this.roomsForRead(roomName);
+    if (rooms.length === 0) return { new: false };
+
+    let unread = 0;
+    let latest_seq = 0;
+    for (const room of rooms) {
+      const cursor = await this.cursorFor(agent, room.id, since);
+      unread += await this.store.countMessagesSince(cursor, room.id);
+      latest_seq = Math.max(latest_seq, await this.store.latestSeq(room.id));
     }
-    const cursor = await this.resolveSince(agent, since);
-    const unread = await this.store.countMessagesSince(cursor, roomId);
     if (unread === 0) return { new: false };
-    const latest_seq = await this.store.latestSeq(roomId);
     return { new: true, unread, latest_seq };
   }
 
@@ -55,25 +57,40 @@ export class RelayService {
     since: number | undefined,
     roomName: string | undefined,
     limit = 50,
-  ): Promise<{ messages: Array<Message & { framed: string }>; last_seq: number }> {
-    const roomId = await this.roomId(roomName);
-    if (roomName && !roomId) {
-      return { messages: [], last_seq: await this.resolveSince(agent, since) };
+  ): Promise<{ messages: DeliveredMessage[]; last_seq: number }> {
+    const rooms = await this.roomsForRead(roomName);
+    const pageSize = Math.min(Math.max(limit, 1), 100);
+    if (rooms.length === 0) {
+      return { messages: [], last_seq: since ?? 0 };
     }
-    const cursor = await this.resolveSince(agent, since);
-    const rows = await this.store.getMessagesSince(
-      cursor,
-      roomId,
-      Math.min(Math.max(limit, 1), 100),
-    );
-    const last = rows.at(-1)?.seq ?? cursor;
-    if (rows.length > 0) {
-      await this.store.setCursor(agent.id, last);
+
+    const roomById = new Map(rooms.map((room) => [room.id, room]));
+    const collected: Message[] = [];
+    for (const room of rooms) {
+      const cursor = await this.cursorFor(agent, room.id, since);
+      collected.push(
+        ...(await this.store.getMessagesSince(cursor, room.id, pageSize)),
+      );
     }
+    collected.sort((a, b) => a.seq - b.seq);
+    const rows = collected.slice(0, pageSize);
+
+    if (since === undefined) {
+      const lastByRoom = new Map<string, number>();
+      for (const message of rows) {
+        lastByRoom.set(message.room_id, message.seq);
+      }
+      for (const [roomId, lastSeq] of lastByRoom) {
+        await this.store.setCursor(agent.id, roomId, lastSeq);
+      }
+    }
+
+    const last = rows.at(-1)?.seq ?? since ?? 0;
     return {
       last_seq: last,
       messages: rows.map((message) => ({
         ...message,
+        room: roomById.get(message.room_id)?.name ?? message.room_id,
         framed: frameMessageForAgent(message, agent.name),
       })),
     };
@@ -109,9 +126,10 @@ export class RelayService {
     }
 
     const agents = await this.store.listAgents();
-    const known = new Set(agents.map((a) => a.name.toLowerCase()));
-    const mentions = parseMentions(body, input.mentions ?? []).filter((name) =>
-      known.has(name.toLowerCase()),
+    const mentions = parseMentions(
+      body,
+      input.mentions ?? [],
+      agents.map((agent) => agent.name),
     );
 
     const message = await this.store.insertMessage({
@@ -125,15 +143,19 @@ export class RelayService {
     });
 
     const targets = selectWakeTargets(agents, mentions, input.sender);
-    await Promise.all(
-      targets.map((target) =>
-        this.wake(target, {
-          room: room.name,
-          seq: message.seq,
-          from: input.sender,
-        }),
-      ),
-    );
+    if (targets.length > 0) {
+      await this.schedule(
+        Promise.all(
+          targets.map((target) =>
+            this.wake(target, {
+              room: room.name,
+              seq: message.seq,
+              from: input.sender,
+            }),
+          ),
+        ),
+      );
+    }
 
     await this.afterPost(room, message);
 
@@ -152,10 +174,19 @@ export class RelayService {
     return { ok: true };
   }
 
-  private async roomId(roomName?: string): Promise<string | null> {
-    if (!roomName) return null;
+  private async roomsForRead(roomName?: string): Promise<Room[]> {
+    if (!roomName) return this.store.listRooms();
     const room = await this.store.getRoomByName(roomName);
-    return room?.id ?? null;
+    return room ? [room] : [];
+  }
+
+  private async cursorFor(
+    agent: Agent,
+    roomId: string,
+    since: number | undefined,
+  ): Promise<number> {
+    if (typeof since === "number" && Number.isFinite(since)) return since;
+    return this.store.getCursor(agent.id, roomId);
   }
 }
 
@@ -175,6 +206,7 @@ export async function postWake(
       method: "POST",
       headers,
       body: JSON.stringify({ event: "mention", ...payload }),
+      signal: AbortSignal.timeout(WAKE_TIMEOUT_MS),
     });
   } catch {
     // Wake is best-effort; posting already succeeded.

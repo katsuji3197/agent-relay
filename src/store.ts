@@ -7,8 +7,8 @@ export type Store = {
   listAgents(): Promise<Agent[]>;
   getAgentByName(name: string): Promise<Agent | null>;
   getAgentByTokenHash(tokenHash: string): Promise<Agent | null>;
-  getCursor(agentId: string): Promise<number>;
-  setCursor(agentId: string, lastSeq: number): Promise<void>;
+  getCursor(agentId: string, roomId: string): Promise<number>;
+  setCursor(agentId: string, roomId: string, lastSeq: number): Promise<void>;
   setWakeLink(
     agentId: string,
     wakeUrl: string | null,
@@ -141,21 +141,27 @@ export class D1Store implements Store {
     return row ? mapAgent(row) : null;
   }
 
-  async getCursor(agentId: string): Promise<number> {
+  async getCursor(agentId: string, roomId: string): Promise<number> {
     const row = await this.db
-      .prepare("SELECT last_seq FROM cursors WHERE agent_id = ?")
-      .bind(agentId)
+      .prepare(
+        "SELECT last_seq FROM cursors WHERE agent_id = ? AND room_id = ?",
+      )
+      .bind(agentId, roomId)
       .first<{ last_seq: number }>();
     return row?.last_seq ?? 0;
   }
 
-  async setCursor(agentId: string, lastSeq: number): Promise<void> {
+  async setCursor(
+    agentId: string,
+    roomId: string,
+    lastSeq: number,
+  ): Promise<void> {
     await this.db
       .prepare(
-        `INSERT INTO cursors (agent_id, last_seq) VALUES (?, ?)
-         ON CONFLICT(agent_id) DO UPDATE SET last_seq = MAX(cursors.last_seq, excluded.last_seq)`,
+        `INSERT INTO cursors (agent_id, room_id, last_seq) VALUES (?, ?, ?)
+         ON CONFLICT(agent_id, room_id) DO UPDATE SET last_seq = MAX(cursors.last_seq, excluded.last_seq)`,
       )
-      .bind(agentId, lastSeq)
+      .bind(agentId, roomId, lastSeq)
       .run();
   }
 

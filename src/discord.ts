@@ -1,4 +1,8 @@
-import { isAllowedHuman, parseAllowlist } from "./policy";
+import {
+  isAllowedHuman,
+  parseAllowlist,
+  startingDiscordCursor,
+} from "./policy";
 import type { RelayService } from "./service";
 import type { Store } from "./store";
 import type { Env, Room } from "./types";
@@ -187,7 +191,7 @@ async function pollRoom(
   store: Store,
   service: RelayService,
   room: Room,
-  allowlist: Set<string> | null,
+  allowlist: Set<string>,
 ): Promise<void> {
   const channelId = room.discord_channel_id;
   if (!channelId) return;
@@ -197,8 +201,10 @@ async function pollRoom(
       env,
       `/channels/${channelId}/messages?limit=1`,
     );
-    const newest = latest[0];
-    if (newest) await store.setDiscordLastMessageId(room.id, newest.id);
+    await store.setDiscordLastMessageId(
+      room.id,
+      startingDiscordCursor(latest[0]?.id),
+    );
     return;
   }
 

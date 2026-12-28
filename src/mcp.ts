@@ -83,7 +83,7 @@ export function createRelayMcpHandler(
             last_seq: result.last_seq,
             messages: result.messages.map((message) => ({
               seq: message.seq,
-              room_id: message.room_id,
+              room: message.room,
               sender: message.sender,
               sender_kind: message.sender_kind,
               mentions: message.mentions,
@@ -98,7 +98,7 @@ export function createRelayMcpHandler(
         "post_message",
         {
           description:
-            "Post to a room as the authenticated agent. Pass idempotency_key so retries do not double-post. Mention other agents with @name to wake them.",
+            "Post to a room as the authenticated agent. Pass idempotency_key so retries do not double-post. Mention other agents with @name or ＠name to wake them.",
           inputSchema: z.object({
             room: z.string(),
             body: z.string(),

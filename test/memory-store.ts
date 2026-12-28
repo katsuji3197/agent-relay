@@ -7,6 +7,10 @@ export class MemoryStore implements Store {
   agents: Agent[] = [];
   messages: Message[] = [];
   cursors = new Map<string, number>();
+
+  private cursorKey(agentId: string, roomId: string): string {
+    return `${agentId}:${roomId}`;
+  }
   private seq = 0;
 
   addRoom(partial: Partial<Room> & { name: string }): Room {
@@ -62,13 +66,18 @@ export class MemoryStore implements Store {
     return this.agents.find((agent) => agent.token_hash === tokenHash) ?? null;
   }
 
-  async getCursor(agentId: string): Promise<number> {
-    return this.cursors.get(agentId) ?? 0;
+  async getCursor(agentId: string, roomId: string): Promise<number> {
+    return this.cursors.get(this.cursorKey(agentId, roomId)) ?? 0;
   }
 
-  async setCursor(agentId: string, lastSeq: number): Promise<void> {
-    const current = this.cursors.get(agentId) ?? 0;
-    this.cursors.set(agentId, Math.max(current, lastSeq));
+  async setCursor(
+    agentId: string,
+    roomId: string,
+    lastSeq: number,
+  ): Promise<void> {
+    const key = this.cursorKey(agentId, roomId);
+    const current = this.cursors.get(key) ?? 0;
+    this.cursors.set(key, Math.max(current, lastSeq));
   }
 
   async setWakeLink(

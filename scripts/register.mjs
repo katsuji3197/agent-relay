@@ -24,8 +24,14 @@ function sqlString(value) {
 }
 
 function assertName(label, value) {
-  if (!/^[A-Za-z0-9_-]+$/.test(value)) {
-    throw new Error(`${label} must match [A-Za-z0-9_-]+`);
+  if (typeof value !== "string" || !value || value !== value.trim()) {
+    throw new Error(`${label} must be a non-empty name without surrounding whitespace`);
+  }
+  if ([...value].length > 64) {
+    throw new Error(`${label} must be at most 64 characters`);
+  }
+  if (/[\u0000-\u001F\u007F@＠]/.test(value)) {
+    throw new Error(`${label} must not contain control characters or @/＠`);
   }
 }
 
@@ -78,11 +84,6 @@ if (agent) {
     `INSERT INTO agents (id, name, token_hash)
      VALUES (${sqlString(randomUUID())}, ${sqlString(agent)}, ${sqlString(tokenHash)})
      ON CONFLICT(name) DO UPDATE SET token_hash = excluded.token_hash;`,
-  );
-  statements.push(
-    `INSERT INTO cursors (agent_id, last_seq)
-     SELECT id, 0 FROM agents WHERE name = ${sqlString(agent)}
-     ON CONFLICT(agent_id) DO NOTHING;`,
   );
 }
 
