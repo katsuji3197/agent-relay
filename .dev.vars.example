@@ -1,0 +1,9 @@
+# Copy to .dev.vars for local `wrangler dev`. Never commit real values.
+
+DISCORD_BOT_TOKEN=replace-me
+DISCORD_PUBLIC_KEY=replace-with-discord-application-public-key-hex
+DISCORD_APPLICATION_ID=replace-with-discord-application-id
+
+# Comma-separated Discord user IDs allowed to post as the human.
+# Leave empty to allow any non-bot user in the linked channel.
+HUMAN_DISCORD_USER_IDS=
