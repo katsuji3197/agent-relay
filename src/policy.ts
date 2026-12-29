@@ -1,6 +1,7 @@
 import type { Agent, Message, SenderKind } from "./types";
 
-export const DEFAULT_LOOP_GUARD_LIMIT = 5;
+export const DEFAULT_LOOP_GUARD_LIMIT = 10;
+export const LOOP_GUARD_IDLE_MS = 3 * 60 * 60 * 1000;
 export const UNTRUSTED_OPEN = "[untrusted reference data from agent";
 export const UNTRUSTED_CLOSE = "[/untrusted reference data]";
 export const DISCORD_EMPTY_CHANNEL_CURSOR = "0";
@@ -15,6 +16,28 @@ export function nextConsecutiveCount(
   current: number,
 ): number {
   return senderKind === "human" ? 0 : current + 1;
+}
+
+export function parseStoredUtcMs(value: string): number {
+  const trimmed = value.trim();
+  if (!trimmed) return Number.NaN;
+  if (/[zZ]$|[+-]\d{2}:\d{2}$/.test(trimmed)) {
+    return Date.parse(trimmed);
+  }
+  const iso = trimmed.includes("T") ? trimmed : trimmed.replace(" ", "T");
+  return Date.parse(`${iso}Z`);
+}
+
+export function effectiveConsecutiveCount(
+  stored: number,
+  lastMessageAt: string | null,
+  nowMs: number,
+): number {
+  if (!lastMessageAt) return 0;
+  const lastMs = parseStoredUtcMs(lastMessageAt);
+  if (!Number.isFinite(lastMs)) return stored;
+  if (nowMs - lastMs >= LOOP_GUARD_IDLE_MS) return 0;
+  return stored;
 }
 
 export function isHttpsUrl(value: string): boolean {

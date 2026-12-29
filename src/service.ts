@@ -1,5 +1,6 @@
 import {
   canAgentPost,
+  effectiveConsecutiveCount,
   frameMessageForAgent,
   isHttpsUrl,
   parseMentions,
@@ -27,10 +28,12 @@ export class RelayService {
     private readonly schedule: ScheduleFn = async (work) => {
       await work;
     },
+    private readonly now: () => number = () => Date.now(),
   ) {}
 
-  listRooms(): Promise<Room[]> {
-    return this.store.listRooms();
+  async listRooms(): Promise<Room[]> {
+    const rooms = await this.store.listRooms();
+    return Promise.all(rooms.map((room) => this.withEffectiveCount(room)));
   }
 
   async checkMessages(
@@ -118,9 +121,13 @@ export class RelayService {
       if (existing) return { ok: true, message: existing, duplicate: true };
     }
 
+    const effectiveRoom = await this.withEffectiveCount(room);
     if (
       input.senderKind === "agent" &&
-      !canAgentPost(room.consecutive_agent_messages, room.loop_guard_limit)
+      !canAgentPost(
+        effectiveRoom.consecutive_agent_messages,
+        effectiveRoom.loop_guard_limit,
+      )
     ) {
       return { ok: false, error: "loop_guard" };
     }
@@ -133,7 +140,7 @@ export class RelayService {
     );
 
     const message = await this.store.insertMessage({
-      room,
+      room: effectiveRoom,
       sender: input.sender,
       senderKind: input.senderKind,
       body,
@@ -172,6 +179,18 @@ export class RelayService {
     }
     await this.store.setWakeLink(agent.id, wakeUrl, wakeSecret);
     return { ok: true };
+  }
+
+  private async withEffectiveCount(room: Room): Promise<Room> {
+    const lastMessageAt = await this.store.getLastMessageCreatedAt(room.id);
+    return {
+      ...room,
+      consecutive_agent_messages: effectiveConsecutiveCount(
+        room.consecutive_agent_messages,
+        lastMessageAt,
+        this.now(),
+      ),
+    };
   }
 
   private async roomsForRead(roomName?: string): Promise<Room[]> {

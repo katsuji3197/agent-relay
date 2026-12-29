@@ -42,7 +42,7 @@ const agent = arg("agent");
 const channelId = arg("discord-channel-id");
 const rules = arg("rules", "");
 const summary = arg("summary", "");
-const loopGuard = arg("loop-guard", "5");
+const loopGuard = arg("loop-guard", "10");
 const database = arg("database", "agent-relay");
 
 if (!room && !agent) {

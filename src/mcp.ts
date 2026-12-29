@@ -40,6 +40,7 @@ export function createRelayMcpHandler(
               rules: room.rules,
               summary: room.summary,
               loop_guard_limit: room.loop_guard_limit,
+              consecutive_agent_messages: room.consecutive_agent_messages,
             })),
           );
         },

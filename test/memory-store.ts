@@ -12,6 +12,8 @@ export class MemoryStore implements Store {
     return `${agentId}:${roomId}`;
   }
   private seq = 0;
+  now: () => number = () => Date.now();
+  nextCreatedAt: string | null = null;
 
   addRoom(partial: Partial<Room> & { name: string }): Room {
     const room: Room = {
@@ -123,6 +125,9 @@ export class MemoryStore implements Store {
     discordMessageId: string | null;
   }): Promise<Message> {
     this.seq += 1;
+    const createdAt =
+      this.nextCreatedAt ?? new Date(this.now()).toISOString();
+    this.nextCreatedAt = null;
     const message: Message = {
       seq: this.seq,
       room_id: input.room.id,
@@ -132,13 +137,16 @@ export class MemoryStore implements Store {
       mentions: input.mentions,
       idempotency_key: input.idempotencyKey,
       discord_message_id: input.discordMessageId,
-      created_at: new Date().toISOString(),
+      created_at: createdAt,
     };
     this.messages.push(message);
-    input.room.consecutive_agent_messages = nextConsecutiveCount(
-      input.senderKind,
-      input.room.consecutive_agent_messages,
-    );
+    const room = this.rooms.find((item) => item.id === input.room.id);
+    if (room) {
+      room.consecutive_agent_messages = nextConsecutiveCount(
+        input.senderKind,
+        input.room.consecutive_agent_messages,
+      );
+    }
     return message;
   }
 
@@ -158,6 +166,11 @@ export class MemoryStore implements Store {
     roomId: string | null,
   ): Promise<number> {
     return (await this.getMessagesSince(since, roomId, 10_000)).length;
+  }
+
+  async getLastMessageCreatedAt(roomId: string): Promise<string | null> {
+    const rows = this.messages.filter((message) => message.room_id === roomId);
+    return rows.at(-1)?.created_at ?? null;
   }
 
   async latestSeq(roomId: string | null): Promise<number> {

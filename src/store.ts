@@ -35,6 +35,7 @@ export type Store = {
   ): Promise<Message[]>;
   countMessagesSince(since: number, roomId: string | null): Promise<number>;
   latestSeq(roomId: string | null): Promise<number>;
+  getLastMessageCreatedAt(roomId: string): Promise<string | null>;
   setDiscordLastMessageId(roomId: string, messageId: string): Promise<void>;
 };
 
@@ -278,6 +279,16 @@ export class D1Store implements Store {
           .bind(since)
           .first<{ n: number }>();
     return Number(row?.n ?? 0);
+  }
+
+  async getLastMessageCreatedAt(roomId: string): Promise<string | null> {
+    const row = await this.db
+      .prepare(
+        "SELECT created_at FROM messages WHERE room_id = ? ORDER BY seq DESC LIMIT 1",
+      )
+      .bind(roomId)
+      .first<{ created_at: string }>();
+    return row?.created_at ?? null;
   }
 
   async latestSeq(roomId: string | null): Promise<number> {
