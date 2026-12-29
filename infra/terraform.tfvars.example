@@ -1,0 +1,9 @@
+# Copy to terraform.tfvars (gitignored) or export TF_VAR_account_id.
+account_id = "replace-with-cloudflare-account-id"
+
+# After the first wrangler deploy:
+# worker_deployed = true
+
+# Optional custom domain (Worker must already exist):
+# custom_domain_hostname = "relay.example.com"
+# custom_domain_zone_id  = "replace-with-zone-id"
