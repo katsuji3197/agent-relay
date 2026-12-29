@@ -25,7 +25,9 @@ jobs:
         run: pnpm typecheck
 
       - name: Test
-        run: pnpm test
+        run: |
+          sqlite3 --version
+          pnpm test
 
       - uses: hashicorp/setup-terraform@v3
         with:
