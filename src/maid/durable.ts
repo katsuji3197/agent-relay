@@ -1,7 +1,11 @@
 import { DurableObject } from "cloudflare:workers";
 import type { Env } from "../types";
 import { MaidDiscordClient } from "./discord";
-import { MAID_POLL_INTERVAL_MS } from "./policy";
+import {
+  gatewayHeartbeatFresh,
+  MAID_GATEWAY_HEARTBEAT_KEY,
+  maidPollIntervalMs,
+} from "./policy";
 import { maidPollBlockedUntil, runMaidPollTick } from "./poll";
 import { nextAlarmDelayMs } from "./rate-limit";
 import { D1MaidStore } from "./store";
@@ -17,7 +21,7 @@ export class MaidPoller extends DurableObject<Env> {
   }
 
   async alarm(): Promise<void> {
-    let delay = MAID_POLL_INTERVAL_MS;
+    let delay = maidPollIntervalMs(false);
     try {
       if (this.env.DISCORD_MAID_BOT_TOKEN) {
         const store = new D1MaidStore(this.env.DB);
@@ -25,8 +29,15 @@ export class MaidPoller extends DurableObject<Env> {
         try {
           await runMaidPollTick({ env: this.env, store, discord });
         } finally {
+          const config = await store.getConfigMap();
+          const interval = maidPollIntervalMs(
+            gatewayHeartbeatFresh(
+              config[MAID_GATEWAY_HEARTBEAT_KEY],
+              Date.now(),
+            ),
+          );
           delay = nextAlarmDelayMs(
-            MAID_POLL_INTERVAL_MS,
+            interval,
             maidPollBlockedUntil(discord),
             Date.now(),
           );

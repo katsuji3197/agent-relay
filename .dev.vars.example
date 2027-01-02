@@ -14,3 +14,4 @@ DISCORD_MAID_BOT_TOKEN=replace-with-maid-bot-token
 MAID_WAKE_URL=https://replace-with-grok-bot-routine-webhook
 MAID_WAKE_SECRET=replace-with-maid-wake-secret
 MAID_API_KEY=replace-with-maid-api-key
+MAID_GATEWAY_SECRET=replace-with-maid-gateway-secret

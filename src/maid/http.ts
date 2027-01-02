@@ -2,13 +2,22 @@ import { extractBearerToken } from "../crypto";
 import type { Env } from "../types";
 import type { MaidDiscordApi } from "./discord";
 import {
+  ingestGatewayEvent,
+  parseGatewayEvent,
+} from "./ingest";
+import {
   consecutiveLimitReached,
+  gatewayHeartbeatFresh,
   isoFromMs,
   maidAllowedMentions,
+  MAID_GATEWAY_HEARTBEAT_FRESH_MS,
+  MAID_GATEWAY_HEARTBEAT_KEY,
+  maidPollIntervalMs,
   mergeMaidConfig,
   splitDiscordContent,
 } from "./policy";
 import type { MaidStore } from "./store";
+import type { postMaidWake } from "./wake";
 
 function json(data: unknown, status = 200): Response {
   return new Response(JSON.stringify(data), {
@@ -21,12 +30,27 @@ function unauthorized(): Response {
   return json({ error: "unauthorized" }, 401);
 }
 
-async function authorize(request: Request, env: Env): Promise<boolean> {
-  const expected = env.MAID_API_KEY?.trim();
-  if (!expected) return false;
+async function authorizeSecret(
+  request: Request,
+  expected: string | undefined,
+): Promise<boolean> {
+  const secret = expected?.trim();
+  if (!secret) return false;
   const token = extractBearerToken(request);
   if (!token) return false;
-  return timingSafeEqualString(token, expected);
+  return timingSafeEqualString(token, secret);
+}
+
+async function authorize(request: Request, env: Env): Promise<boolean> {
+  return authorizeSecret(request, env.MAID_API_KEY);
+}
+
+async function authorizeGateway(request: Request, env: Env): Promise<boolean> {
+  return authorizeSecret(request, env.MAID_GATEWAY_SECRET);
+}
+
+async function authorizeStatus(request: Request, env: Env): Promise<boolean> {
+  return (await authorize(request, env)) || (await authorizeGateway(request, env));
 }
 
 function timingSafeEqualString(left: string, right: string): boolean {
@@ -83,9 +107,51 @@ export async function handleMaidHttp(
   store: MaidStore,
   discord: MaidDiscordApi | null,
   now: () => number = () => Date.now(),
+  wake?: typeof postMaidWake,
 ): Promise<Response | null> {
   const url = new URL(request.url);
   if (!url.pathname.startsWith("/maid/")) return null;
+
+  if (url.pathname === "/maid/gateway/status" && request.method === "GET") {
+    if (!(await authorizeStatus(request, env))) return unauthorized();
+    const config = await store.getConfigMap();
+    const nowMs = now();
+    const heartbeatAt = config[MAID_GATEWAY_HEARTBEAT_KEY];
+    const fresh = gatewayHeartbeatFresh(heartbeatAt, nowMs);
+    return json({
+      gateway_fresh: fresh,
+      heartbeat_at_ms: heartbeatAt ? Number(heartbeatAt) : null,
+      heartbeat_age_ms: heartbeatAt ? nowMs - Number(heartbeatAt) : null,
+      fresh_for_ms: MAID_GATEWAY_HEARTBEAT_FRESH_MS,
+      poll_interval_ms: maidPollIntervalMs(fresh),
+    });
+  }
+
+  if (url.pathname === "/maid/gateway/heartbeat" && request.method === "POST") {
+    if (!(await authorizeGateway(request, env))) return unauthorized();
+    const nowMs = now();
+    await store.setConfig(MAID_GATEWAY_HEARTBEAT_KEY, String(nowMs));
+    console.log("maid gateway heartbeat", nowMs);
+    return json({
+      ok: true,
+      heartbeat_at_ms: nowMs,
+      poll_interval_ms: maidPollIntervalMs(true),
+    });
+  }
+
+  if (url.pathname === "/maid/gateway/event" && request.method === "POST") {
+    if (!(await authorizeGateway(request, env))) return unauthorized();
+    const body = await readJson(request);
+    if (!body) return json({ error: "bad_request" }, 400);
+    const event = parseGatewayEvent(body);
+    if (!event) return json({ error: "invalid_event" }, 400);
+    const result = await ingestGatewayEvent(
+      { env, store, discord, now, wake },
+      event,
+    );
+    return json({ ok: true, ...result });
+  }
+
   if (!(await authorize(request, env))) return unauthorized();
 
   if (url.pathname === "/maid/context" && request.method === "GET") {

@@ -12,6 +12,9 @@ import type {
 
 export const DEFAULT_MAID_BOT_USER_ID = "687197848978063377";
 export const MAID_POLL_INTERVAL_MS = 10_000;
+export const MAID_POLL_GATEWAY_INTERVAL_MS = 60_000;
+export const MAID_GATEWAY_HEARTBEAT_FRESH_MS = 90_000;
+export const MAID_GATEWAY_HEARTBEAT_KEY = "gateway_heartbeat_at_ms";
 export const MAID_GUILD_REFRESH_MS = 5 * 60_000;
 export const MAID_THREAD_REFRESH_MS = 60_000;
 export const MAID_CONTEXT_MESSAGE_LIMIT = 15;
@@ -353,6 +356,20 @@ export function replyEndpointFromBase(baseUrl: string | undefined): string {
 
 export function isoFromMs(ms: number): string {
   return new Date(ms).toISOString();
+}
+
+export function gatewayHeartbeatFresh(
+  heartbeatAtMs: string | undefined,
+  nowMs: number,
+  freshMs = MAID_GATEWAY_HEARTBEAT_FRESH_MS,
+): boolean {
+  const at = Number(heartbeatAtMs ?? 0);
+  if (!Number.isFinite(at) || at <= 0) return false;
+  return nowMs - at < freshMs;
+}
+
+export function maidPollIntervalMs(heartbeatFresh: boolean): number {
+  return heartbeatFresh ? MAID_POLL_GATEWAY_INTERVAL_MS : MAID_POLL_INTERVAL_MS;
 }
 
 export function parseDmUserIds(raw: string | undefined): string[] {

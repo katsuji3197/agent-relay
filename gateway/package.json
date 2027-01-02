@@ -1,0 +1,22 @@
+{
+  "name": "agent-relay-gateway",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Always-on Discord Gateway relay for the maid bot",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "start": "node dist/index.js",
+    "typecheck": "tsc -p tsconfig.json --noEmit"
+  },
+  "dependencies": {
+    "discord.js": "^14.25.1"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.12",
+    "typescript": "^7.1.2"
+  }
+}
