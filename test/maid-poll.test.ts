@@ -90,6 +90,7 @@ function env(): Env {
     DISCORD_MAID_BOT_TOKEN: "maid-token",
     DISCORD_MAID_BOT_USER_ID: MAID,
     MAID_WAKE_URL: "https://brain.example/wake",
+    MAID_WAKE_SECRET: "wake-secret",
     MAID_PUBLIC_BASE_URL: "https://relay.example",
   };
 }
@@ -128,16 +129,18 @@ describe("maid poller", () => {
     const store = new MemoryMaidStore();
     const discord = new FakeDiscord();
     const wakes: MaidWakePayload[] = [];
+    const wakeAuth: Array<{ url?: string; secret?: string }> = [];
     const deps = {
       env: env(),
       store,
       discord,
       now: () => Date.parse("2026-12-29T00:00:00Z"),
       wake: async (
-        _url: string | undefined,
-        _secret: string | undefined,
+        url: string | undefined,
+        secret: string | undefined,
         payload: MaidWakePayload,
       ) => {
+        wakeAuth.push({ url, secret });
         wakes.push(payload);
         return { ok: true, status: 200, error: null };
       },
@@ -169,6 +172,9 @@ describe("maid poller", () => {
     await runMaidPollTick(deps);
 
     expect(wakes).toHaveLength(1);
+    expect(wakeAuth).toEqual([
+      { url: "https://brain.example/wake", secret: "wake-secret" },
+    ]);
     expect(wakes[0]?.event).toBe("direct");
     expect(wakes[0]?.messages[0]?.is_owner).toBe(true);
     expect(wakes[0]?.reply_endpoint).toBe("https://relay.example/maid/reply");

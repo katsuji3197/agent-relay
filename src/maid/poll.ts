@@ -29,6 +29,7 @@ import type {
   MaidChannel,
   MaidDiscordChannel,
   MaidDiscordMessage,
+  MaidDmUser,
   MaidObservedMessage,
 } from "./types";
 import { postMaidWake } from "./wake";
@@ -39,7 +40,31 @@ export type MaidPollDeps = {
   discord: MaidDiscordApi;
   now?: () => number;
   wake?: typeof postMaidWake;
+  tick?: MaidTickState;
 };
+
+const MAID_MAINTENANCE_INTERVAL_MS = 60_000;
+
+type MaidTickState = {
+  config: Record<string, string>;
+  channels: Map<string, MaidChannel>;
+  dmUsers: MaidDmUser[];
+};
+
+function channelMetadataChanged(
+  existing: MaidChannel,
+  raw: MaidDiscordChannel,
+  guildId: string | null,
+  flags: { isDm: boolean; isThread: boolean },
+): boolean {
+  const name = raw.name?.trim() || existing.name;
+  return (
+    (guildId ?? existing.guild_id) !== existing.guild_id ||
+    name !== existing.name ||
+    flags.isDm !== existing.is_dm ||
+    flags.isThread !== existing.is_thread
+  );
+}
 
 function observeMessage(
   message: MaidDiscordMessage,
@@ -70,13 +95,15 @@ async function resolveMaidUserId(
   store: MaidStore,
   discord: MaidDiscordApi,
   env: Env,
+  config: Record<string, string>,
 ): Promise<string> {
   const configured = env.DISCORD_MAID_BOT_USER_ID?.trim();
   if (configured) return configured;
-  const cached = (await store.getConfigMap()).maid_bot_user_id;
+  const cached = config.maid_bot_user_id;
   if (cached) return cached;
   const self = await discord.getSelf();
   await store.setConfig("maid_bot_user_id", self.id);
+  config.maid_bot_user_id = self.id;
   return self.id || DEFAULT_MAID_BOT_USER_ID;
 }
 
@@ -84,18 +111,26 @@ async function refreshGuildsIfNeeded(
   store: MaidStore,
   discord: MaidDiscordApi,
   nowMs: number,
+  state: MaidTickState,
 ): Promise<Array<{ id: string; name: string }>> {
-  const config = await store.getConfigMap();
-  const last = Number(config.guilds_refreshed_at_ms ?? 0);
+  const last = Number(state.config.guilds_refreshed_at_ms ?? 0);
   const cached = await store.listGuilds();
   if (cached.length > 0 && nowMs - last < MAID_GUILD_REFRESH_MS) {
     return cached;
   }
   const guilds = await discord.listGuilds();
+  const cachedById = new Map(cached.map((guild) => [guild.id, guild]));
   for (const guild of guilds) {
-    await store.upsertGuild({ id: guild.id, name: guild.name ?? "" });
+    const name = guild.name ?? "";
+    const previous = cachedById.get(guild.id);
+    if (!previous || previous.name !== name) {
+      await store.upsertGuild({ id: guild.id, name });
+    }
   }
-  await store.setConfig("guilds_refreshed_at_ms", String(nowMs));
+  if (state.config.guilds_refreshed_at_ms !== String(nowMs)) {
+    await store.setConfig("guilds_refreshed_at_ms", String(nowMs));
+    state.config.guilds_refreshed_at_ms = String(nowMs);
+  }
   return guilds.map((guild) => ({ id: guild.id, name: guild.name ?? "" }));
 }
 
@@ -124,12 +159,19 @@ async function ensureChannelCursor(
   raw: MaidDiscordChannel,
   guildId: string | null,
   flags: { isDm: boolean; isThread: boolean },
+  channels: Map<string, MaidChannel>,
 ): Promise<{ channel: MaidChannel; firstSight: boolean }> {
-  const existing = await store.getChannel(raw.id);
+  const existing = channels.get(raw.id) ?? (await store.getChannel(raw.id));
   if (!existing) {
     const created = channelFromDiscord(raw, guildId, flags);
     await store.upsertChannel(created);
+    channels.set(created.id, created);
     return { channel: created, firstSight: true };
+  }
+
+  if (!channelMetadataChanged(existing, raw, guildId, flags)) {
+    channels.set(existing.id, existing);
+    return { channel: existing, firstSight: false };
   }
 
   const updated: MaidChannel = {
@@ -140,7 +182,8 @@ async function ensureChannelCursor(
     is_thread: flags.isThread,
   };
   await store.upsertChannel(updated);
-  return { channel: (await store.getChannel(raw.id)) ?? updated, firstSight: false };
+  channels.set(updated.id, updated);
+  return { channel: updated, firstSight: false };
 }
 
 async function ingestChannelMessages(
@@ -174,13 +217,16 @@ async function ingestChannelMessages(
     const inserted = await deps.store.insertMessage(row);
     if (!inserted) continue;
     observed.push(row);
-    if (!row.is_bot) {
+    if (!row.is_bot && channel.consecutive_maid_replies !== 0) {
       await deps.store.resetConsecutiveReplies(channel.id);
+      channel.consecutive_maid_replies = 0;
     }
   }
 
   if (lastId !== afterId) {
     await deps.store.setChannelCursor(channel.id, lastId);
+    channel.last_message_id = lastId;
+    deps.tick?.channels.set(channel.id, channel);
   }
   return observed;
 }
@@ -192,12 +238,15 @@ async function maybeWakeChannel(
   guildName: string | null,
   nowMs: number,
 ): Promise<void> {
-  const config = mergeMaidConfig(await deps.store.getConfigMap(), deps.env);
+  const config = mergeMaidConfig(
+    deps.tick?.config ?? (await deps.store.getConfigMap()),
+    deps.env,
+  );
   const nowIso = isoFromMs(nowMs);
   const pending = await deps.store.getPendingTurnForChannel(channel.id, nowIso);
   const hourAgo = isoFromMs(nowMs - 60 * 60 * 1000);
   const hourlyWakes = await deps.store.countTurnsSince(hourAgo);
-  const fresh = (await deps.store.getChannel(channel.id)) ?? channel;
+  const fresh = deps.tick?.channels.get(channel.id) ?? channel;
 
   const decision = decideChannelWake({
     channel: fresh,
@@ -282,6 +331,7 @@ async function pollOneChannel(
     raw,
     guildId,
     flags,
+    deps.tick?.channels ?? new Map(),
   );
   if (firstSight) return;
   if (!channel.last_message_id) {
@@ -338,15 +388,13 @@ async function pollGuild(
     }
   }
 
-  const config = await deps.store.getConfigMap();
-  const lastThreads = Number(config[`threads_refreshed_at_ms:${guild.id}`] ?? 0);
+  const threadKey = `threads_refreshed_at_ms:${guild.id}`;
+  const lastThreads = Number(deps.tick?.config[threadKey] ?? 0);
   if (nowMs - lastThreads < MAID_THREAD_REFRESH_MS) return;
 
   const threads = await deps.discord.listActiveThreads(guild.id);
-  await deps.store.setConfig(
-    `threads_refreshed_at_ms:${guild.id}`,
-    String(nowMs),
-  );
+  await deps.store.setConfig(threadKey, String(nowMs));
+  if (deps.tick) deps.tick.config[threadKey] = String(nowMs);
   for (const raw of threads) {
     if (!isThreadChannel(raw.type) && raw.type !== 0) continue;
     try {
@@ -373,19 +421,29 @@ async function pollDms(
   owners: Set<string>,
   nowMs: number,
 ): Promise<void> {
+  const dmUsers = deps.tick?.dmUsers ?? (await deps.store.listDmUsers());
+  const dmByUser = new Map(dmUsers.map((row) => [row.user_id, row] as const));
   const configured = new Set([
-    ...(await deps.store.listDmUsers()).map((row) => row.user_id),
+    ...dmByUser.keys(),
     ...parseDmUserIds(deps.env.MAID_DM_USER_IDS),
   ]);
 
   for (const userId of configured) {
     try {
-      const opened = await deps.discord.openDm(userId);
-      await deps.store.upsertDmUser(userId, opened.id);
-      const channel =
-        opened.last_message_id != null
-          ? opened
-          : await deps.discord.getChannel(opened.id);
+      const known = dmByUser.get(userId);
+      let channel: MaidDiscordChannel;
+      if (known?.channel_id) {
+        channel = await deps.discord.getChannel(known.channel_id);
+      } else {
+        channel = await deps.discord.openDm(userId);
+        if (known?.channel_id !== channel.id) {
+          await deps.store.upsertDmUser(userId, channel.id);
+        }
+        dmByUser.set(userId, { user_id: userId, channel_id: channel.id });
+      }
+      if (channel.last_message_id == null) {
+        channel = await deps.discord.getChannel(channel.id);
+      }
       await pollOneChannel(
         deps,
         channel,
@@ -409,22 +467,47 @@ export async function runMaidPollTick(deps: MaidPollDeps): Promise<void> {
   const nowMs = now();
   const owners = parseAllowlist(deps.env.HUMAN_DISCORD_USER_IDS);
 
-  await deps.store.expireTurns(isoFromMs(nowMs));
-  await deps.store.pruneMessagesOlderThanDays(7);
+  const config = await deps.store.getConfigMap();
+  const tick: MaidTickState = {
+    config,
+    channels: new Map(
+      (await deps.store.listChannels()).map((channel) => [channel.id, channel]),
+    ),
+    dmUsers: await deps.store.listDmUsers(),
+  };
+  const tickDeps: MaidPollDeps = { ...deps, tick };
 
-  const maidUserId = await resolveMaidUserId(deps.store, deps.discord, deps.env);
-  const guilds = await refreshGuildsIfNeeded(deps.store, deps.discord, nowMs);
+  const lastMaintenance = Number(config.last_maintenance_at_ms ?? 0);
+  if (nowMs - lastMaintenance >= MAID_MAINTENANCE_INTERVAL_MS) {
+    await deps.store.expireTurns(isoFromMs(nowMs));
+    await deps.store.pruneMessagesOlderThanDays(7);
+    await deps.store.setConfig("last_maintenance_at_ms", String(nowMs));
+    tick.config.last_maintenance_at_ms = String(nowMs);
+  }
+
+  const maidUserId = await resolveMaidUserId(
+    deps.store,
+    deps.discord,
+    deps.env,
+    tick.config,
+  );
+  const guilds = await refreshGuildsIfNeeded(
+    deps.store,
+    deps.discord,
+    nowMs,
+    tick,
+  );
 
   for (const guild of guilds) {
     try {
-      await pollGuild(deps, guild, maidUserId, owners, nowMs);
+      await pollGuild(tickDeps, guild, maidUserId, owners, nowMs);
     } catch (error) {
       if (error instanceof DiscordRateLimitError) throw error;
       console.error("maid guild poll failed", guild.id, error);
     }
   }
 
-  await pollDms(deps, maidUserId, owners, nowMs);
+  await pollDms(tickDeps, maidUserId, owners, nowMs);
 }
 
 export function maidPollBlockedUntil(discord: MaidDiscordApi): number {

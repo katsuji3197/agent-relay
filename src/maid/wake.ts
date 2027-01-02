@@ -1,4 +1,5 @@
 import { isHttpsUrl } from "../policy";
+import { unboundFetch } from "./discord";
 import { MAID_WAKE_TIMEOUT_MS } from "./policy";
 import type { MaidWakePayload } from "./types";
 
@@ -12,7 +13,7 @@ export async function postMaidWake(
   wakeUrl: string | undefined,
   wakeSecret: string | undefined,
   payload: MaidWakePayload,
-  fetchImpl: typeof fetch = fetch,
+  fetchImpl: typeof fetch = unboundFetch,
 ): Promise<MaidWakeResult> {
   if (!wakeUrl || !isHttpsUrl(wakeUrl)) {
     return { ok: false, status: null, error: "wake_url missing or not https" };

@@ -124,7 +124,8 @@ export class D1MaidStore implements MaidStore {
     await this.db
       .prepare(
         `INSERT INTO maid_config (key, value) VALUES (?, ?)
-         ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value
+         WHERE maid_config.value != excluded.value`,
       )
       .bind(key, value)
       .run();
@@ -141,7 +142,8 @@ export class D1MaidStore implements MaidStore {
     await this.db
       .prepare(
         `INSERT INTO maid_guilds (id, name, updated_at) VALUES (?, ?, datetime('now'))
-         ON CONFLICT(id) DO UPDATE SET name = excluded.name, updated_at = datetime('now')`,
+         ON CONFLICT(id) DO UPDATE SET name = excluded.name, updated_at = datetime('now')
+         WHERE maid_guilds.name != excluded.name`,
       )
       .bind(guild.id, guild.name)
       .run();
@@ -175,7 +177,12 @@ export class D1MaidStore implements MaidStore {
            is_dm = excluded.is_dm,
            is_thread = excluded.is_thread,
            last_message_id = COALESCE(maid_channels.last_message_id, excluded.last_message_id),
-           updated_at = datetime('now')`,
+           updated_at = datetime('now')
+         WHERE maid_channels.guild_id IS NOT excluded.guild_id
+            OR maid_channels.name != excluded.name
+            OR maid_channels.is_dm != excluded.is_dm
+            OR maid_channels.is_thread != excluded.is_thread
+            OR (maid_channels.last_message_id IS NULL AND excluded.last_message_id IS NOT NULL)`,
       )
       .bind(
         channel.id,
@@ -229,7 +236,7 @@ export class D1MaidStore implements MaidStore {
   async resetConsecutiveReplies(channelId: string): Promise<void> {
     await this.db
       .prepare(
-        "UPDATE maid_channels SET consecutive_maid_replies = 0, last_human_at = datetime('now'), updated_at = datetime('now') WHERE id = ?",
+        "UPDATE maid_channels SET consecutive_maid_replies = 0, last_human_at = datetime('now'), updated_at = datetime('now') WHERE id = ? AND consecutive_maid_replies != 0",
       )
       .bind(channelId)
       .run();
@@ -412,7 +419,9 @@ export class D1MaidStore implements MaidStore {
     await this.db
       .prepare(
         `INSERT INTO maid_dm_users (user_id, channel_id) VALUES (?, ?)
-         ON CONFLICT(user_id) DO UPDATE SET channel_id = COALESCE(excluded.channel_id, maid_dm_users.channel_id)`,
+         ON CONFLICT(user_id) DO UPDATE SET channel_id = COALESCE(excluded.channel_id, maid_dm_users.channel_id)
+         WHERE excluded.channel_id IS NOT NULL
+           AND (maid_dm_users.channel_id IS NULL OR maid_dm_users.channel_id != excluded.channel_id)`,
       )
       .bind(userId, channelId)
       .run();
