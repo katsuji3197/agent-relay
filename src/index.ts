@@ -4,10 +4,16 @@ import {
   pollDiscordRooms,
   relayAgentMessageToDiscord,
 } from "./discord";
+import { MaidDiscordClient } from "./maid/discord";
+import { ensureMaidPoller, MaidPoller } from "./maid/durable";
+import { handleMaidHttp } from "./maid/http";
+import { D1MaidStore } from "./maid/store";
 import { createRelayMcpHandler } from "./mcp";
 import { postWake, RelayService } from "./service";
 import { D1Store } from "./store";
 import type { Env } from "./types";
+
+export { MaidPoller };
 
 function unauthorized(): Response {
   return new Response(JSON.stringify({ error: "unauthorized" }), {
@@ -53,6 +59,20 @@ export default {
       return createRelayMcpHandler(service, agent, request, env, ctx);
     }
 
+    if (url.pathname.startsWith("/maid/")) {
+      const maidStore = new D1MaidStore(env.DB);
+      const maidDiscord = env.DISCORD_MAID_BOT_TOKEN
+        ? new MaidDiscordClient(env.DISCORD_MAID_BOT_TOKEN)
+        : null;
+      const maidResponse = await handleMaidHttp(
+        request,
+        env,
+        maidStore,
+        maidDiscord,
+      );
+      if (maidResponse) return maidResponse;
+    }
+
     return new Response("not found", { status: 404 });
   },
 
@@ -71,5 +91,6 @@ export default {
       },
     );
     ctx.waitUntil(pollDiscordRooms(env, store, service));
+    ctx.waitUntil(ensureMaidPoller(env));
   },
 };
