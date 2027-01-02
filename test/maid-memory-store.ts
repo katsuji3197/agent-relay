@@ -28,6 +28,7 @@ export class MemoryMaidStore implements MaidStore {
   }
 
   async setConfig(key: string, value: string): Promise<void> {
+    if (this.config.get(key) === value) return;
     this.config.set(key, value);
   }
 
@@ -38,7 +39,7 @@ export class MemoryMaidStore implements MaidStore {
   async upsertGuild(guild: MaidGuild): Promise<void> {
     const index = this.guilds.findIndex((item) => item.id === guild.id);
     if (index === -1) this.guilds.push(guild);
-    else this.guilds[index] = guild;
+    else if (this.guilds[index]?.name !== guild.name) this.guilds[index] = guild;
   }
 
   async getChannel(channelId: string): Promise<MaidChannel | null> {
@@ -56,14 +57,24 @@ export class MemoryMaidStore implements MaidStore {
       this.channels.set(channel.id, { ...channel });
       return;
     }
-    this.channels.set(channel.id, {
+    const next = {
       ...existing,
       guild_id: channel.guild_id,
       name: channel.name,
       is_dm: channel.is_dm,
       is_thread: channel.is_thread,
       last_message_id: existing.last_message_id ?? channel.last_message_id,
-    });
+    };
+    if (
+      next.guild_id === existing.guild_id &&
+      next.name === existing.name &&
+      next.is_dm === existing.is_dm &&
+      next.is_thread === existing.is_thread &&
+      next.last_message_id === existing.last_message_id
+    ) {
+      return;
+    }
+    this.channels.set(channel.id, next);
   }
 
   async setChannelCursor(
@@ -89,7 +100,7 @@ export class MemoryMaidStore implements MaidStore {
 
   async resetConsecutiveReplies(channelId: string): Promise<void> {
     const channel = this.channels.get(channelId);
-    if (channel) {
+    if (channel && channel.consecutive_maid_replies !== 0) {
       channel.consecutive_maid_replies = 0;
       channel.last_human_at = new Date().toISOString();
     }
@@ -203,9 +214,11 @@ export class MemoryMaidStore implements MaidStore {
 
   async upsertDmUser(userId: string, channelId: string | null): Promise<void> {
     const existing = this.dmUsers.get(userId);
+    const nextChannelId = channelId ?? existing?.channel_id ?? null;
+    if (existing && existing.channel_id === nextChannelId) return;
     this.dmUsers.set(userId, {
       user_id: userId,
-      channel_id: channelId ?? existing?.channel_id ?? null,
+      channel_id: nextChannelId,
     });
   }
 }

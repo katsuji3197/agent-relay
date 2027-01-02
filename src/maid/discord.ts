@@ -10,6 +10,9 @@ import type {
 
 const DISCORD_API = "https://discord.com/api/v10";
 
+// Workers' fetch throws Illegal invocation when called as a method (`this.fetchImpl`).
+export const unboundFetch: typeof fetch = (...args) => fetch(...args);
+
 export type MaidDiscordApi = {
   getSelf(): Promise<MaidDiscordUser>;
   listGuilds(): Promise<Array<{ id: string; name: string }>>;
@@ -42,7 +45,7 @@ export class MaidDiscordClient implements MaidDiscordApi {
   constructor(
     private readonly token: string,
     private readonly limiter = new DiscordRateLimiter(),
-    private readonly fetchImpl: typeof fetch = fetch,
+    private readonly fetchImpl: typeof fetch = unboundFetch,
   ) {}
 
   blockedUntilMs(): number {
