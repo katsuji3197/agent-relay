@@ -6,4 +6,11 @@ DISCORD_APPLICATION_ID=replace-with-discord-application-id
 
 # Required. Comma-separated Discord user IDs allowed to post as the human.
 # Empty means nobody can post as the human or reset the loop guard.
+# The maid brain also treats these IDs as the owner.
 HUMAN_DISCORD_USER_IDS=replace-with-discord-user-id
+
+# Maid conversation bot (ツンデレメイド). Leave empty to disable maid polling.
+DISCORD_MAID_BOT_TOKEN=replace-with-maid-bot-token
+MAID_WAKE_URL=https://replace-with-grok-bot-routine-webhook
+MAID_WAKE_SECRET=replace-with-maid-wake-secret
+MAID_API_KEY=replace-with-maid-api-key

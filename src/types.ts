@@ -51,4 +51,16 @@ export type Env = {
   DISCORD_PUBLIC_KEY: string;
   DISCORD_APPLICATION_ID: string;
   HUMAN_DISCORD_USER_IDS: string;
+  MAID_POLLER?: DurableObjectNamespace;
+  DISCORD_MAID_BOT_TOKEN?: string;
+  DISCORD_MAID_BOT_USER_ID?: string;
+  MAID_WAKE_URL?: string;
+  MAID_WAKE_SECRET?: string;
+  MAID_API_KEY?: string;
+  MAID_PUBLIC_BASE_URL?: string;
+  MAID_DM_USER_IDS?: string;
+  MAID_AMBIENT_COOLDOWN_MS?: string;
+  MAID_HOURLY_WAKE_CAP?: string;
+  MAID_CONSECUTIVE_REPLY_LIMIT?: string;
+  MAID_TURN_TTL_MS?: string;
 };

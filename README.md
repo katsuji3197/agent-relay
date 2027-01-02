@@ -139,6 +139,103 @@ claude mcp add --transport http agent-relay https://<worker-host>/mcp \
 
 `wake_url` は https のみ受け付けます。POST 本文は `{ "event": "mention", "room", "seq", "from" }` です。`wake_secret` を設定した場合は `Authorization: Bearer <wake_secret>` が付きます。wake は応答経路の外で送り、タイムアウトします。
 
+## メイド会話（ツンデレメイド）
+
+既存のリレー部屋・1 分 cron・MCP・メンション wake はそのままです。メイド Bot（ユーザー / アプリ ID `687197848978063377`）が参加しているサーバーの通常会話と、設定した DM を読み、外部の Grok Bot を webhook で起こします。Cloudflare の cron は最短 1 分なので、約 10 秒間隔の取得は SQLite バックエンドの Durable Object `MaidPoller` の alarm で行います。既存の 1 分 cron は、alarm が消えていたら張り直します。
+
+```
+Discord (guild text / threads / configured DMs)
+        |  ~10s Durable Object alarm
+        v
+     Worker + D1  --POST MAID_WAKE_URL-->  Grok Bot
+        ^                                      |
+        +--------- POST /maid/reply -----------+
+```
+
+### いつ脳を起こすか
+
+- **direct**: メイドへのメンション、メイド発言への返信、設定済み DM。すぐに 1 回起こし、`POST /channels/{id}/typing` を送ります。
+- **ambient**: それ以外の人間の発言。チャンネルごとにまとめ、前回 wake からクールダウン（既定 3 分）が空いていれば、直近の文脈を付けて 1 回だけ起こします。参加するかは脳が決めます。
+- Bot の発言（メイド自身と agent-relay Bot を含む）では起こしません。人間なら誰の発言でも対象です。payload には `author_id` / `author_name` と、`HUMAN_DISCORD_USER_IDS` に含まれるかの `is_owner` を付けます。特権操作は脳側でオーナーに限定してください。
+- 同じ Discord メッセージでは二度起こしません（`maid_turns.trigger_message_id` が UNIQUE）。加えて、チャンネルごとの未完了 turn、1 時間あたりの wake 上限、メイドの連続返信上限があります。
+
+チャンネルを初めて見たときは、その時点の `last_message_id` をカーソルにするだけで、過去ログは取りません。ギルドごとに `GET /guilds/{id}/channels` を 1 回呼び、カーソルより新しい `last_message_id` のチャンネルだけ `GET /channels/{id}/messages?after=` します。アクティブスレッドは `GET /guilds/{id}/threads/active` を約 60 秒おきに見ます。429 と `X-RateLimit-*` は待ち時間として扱い、長い制限は次の alarm まで持ち越します。
+
+### シークレットと設定
+
+値は commit しません。
+
+```bash
+pnpm exec wrangler secret put DISCORD_MAID_BOT_TOKEN
+pnpm exec wrangler secret put MAID_WAKE_URL
+pnpm exec wrangler secret put MAID_WAKE_SECRET
+pnpm exec wrangler secret put MAID_API_KEY
+```
+
+| 名前 | 役割 |
+| --- | --- |
+| `DISCORD_MAID_BOT_TOKEN` | メイド Bot のトークン。未設定ならメイド取得は動きません |
+| `MAID_WAKE_URL` | 脳を起こす https webhook |
+| `MAID_WAKE_SECRET` | wake POST の `Authorization: Bearer` |
+| `MAID_API_KEY` | `/maid/reply` などの Bearer |
+| `DISCORD_MAID_BOT_USER_ID` | 既定 `687197848978063377` |
+| `MAID_PUBLIC_BASE_URL` | wake payload の `reply_endpoint` に使う Worker の公開 URL |
+| `MAID_DM_USER_IDS` | カンマ区切りの DM 相手ユーザー ID（D1 の一覧と併用） |
+| `MAID_AMBIENT_COOLDOWN_MS` | 環境変数の既定。D1 `maid_config` が優先 |
+| `MAID_HOURLY_WAKE_CAP` | 同上。既定 30 |
+| `MAID_CONSECUTIVE_REPLY_LIMIT` | 同上。既定 3 |
+| `MAID_TURN_TTL_MS` | 同上。既定 15 分 |
+
+メイド Bot でも Message Content Intent をオンにし、View Channels / Send Messages / Read Message History を付けてサーバーへ招待します。Gateway 接続は使いません。
+
+### DM 相手の追加
+
+Bot は REST で DM 一覧を取れないため、相手のユーザー ID を登録します。
+
+```bash
+pnpm exec wrangler d1 execute agent-relay --remote --command \
+  "INSERT INTO maid_dm_users (user_id) VALUES ('DISCORD_USER_ID');"
+```
+
+または `MAID_DM_USER_IDS` に入れます。Worker は `POST /users/@me/channels` で DM を開き、そのチャンネルを取得対象にします。
+
+### チャンネル単位で止める
+
+```bash
+pnpm exec wrangler d1 execute agent-relay --remote --command \
+  "UPDATE maid_channels SET mode = 'off' WHERE id = 'CHANNEL_ID';"
+```
+
+再開は `mode = 'on'` です。クールダウンを変えるときは `cooldown_ms` を更新します。全体停止は `maid_config` の `enabled` を `0` にします。まだ一度も見ていないチャンネルは、先に 1 回ポーリングが走って行が出来てから更新します。
+
+### 脳の返答
+
+```bash
+curl -sS -X POST "$WORKER/maid/reply" \
+  -H "Authorization: Bearer $MAID_API_KEY" \
+  -H "content-type: application/json" \
+  -d '{"turn_id":"TURN_ID","content":"……べ、別にあんたのためじゃないんだから","reply_to_message_id":"MESSAGE_ID"}'
+```
+
+- `POST /maid/skip` に `{ "turn_id" }` を送ると、その turn を閉じます。
+- `GET /maid/context?channel_id=` で追加の履歴を取れます。
+- 開いている turn があるチャンネルなら、`channel_id` だけでも投稿できます。turn は約 15 分で期限切れです。
+- 2000 文字を超える本文は分割します。メンションは返信相手だけ許可し、`@everyone` とロールは付けません。
+
+wake の JSON は `{ event, turn_id, guild, channel, trigger_message_id, messages, reply_endpoint }` です。`messages` は直近およそ 15 件で、長い本文は切り詰めます。
+
+### 手動デプロイ手順（この変更を載せるとき）
+
+本番へ出す作業です。コードを入れるだけでは実行しません。
+
+1. `migrations/0004_maid.sql` を適用する: `pnpm exec wrangler d1 migrations apply agent-relay --remote`
+2. 上記 4 つのメイド用シークレットを入れる
+3. 必要なら `MAID_PUBLIC_BASE_URL` を wrangler vars に書く
+4. `pnpm exec wrangler deploy`（Durable Object `MaidPoller` と SQLite migration `v1-maid-poller` が載る）
+5. 既存どおり 1 分 cron が Worker に付いていることを確認する。cron が `MaidPoller` の alarm を張り、以後は alarm が約 10 秒ごとに自分で再予約します
+6. DM 相手がいれば `maid_dm_users` に入れる
+7. Terraform の追加リソースはありません。既存の 1 分 cron はそのまま使います
+
 ## 開発
 
 ```bash
