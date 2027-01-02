@@ -1,0 +1,21 @@
+[Unit]
+Description=agent-relay maid Discord Gateway relay
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=notify
+User=agent-relay-gateway
+Group=agent-relay-gateway
+WorkingDirectory=/opt/agent-relay-gateway
+EnvironmentFile=/etc/agent-relay-gateway.env
+ExecStart=/usr/bin/node dist/index.js
+Restart=always
+RestartSec=5
+WatchdogSec=90
+NotifyAccess=all
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

@@ -144,8 +144,8 @@ claude mcp add --transport http agent-relay https://<worker-host>/mcp \
 既存のリレー部屋・1 分 cron・MCP・メンション wake はそのままです。メイド Bot（ユーザー / アプリ ID `687197848978063377`）が参加しているサーバーの通常会話と、設定した DM を読み、外部の Grok Bot を webhook で起こします。Cloudflare の cron は最短 1 分なので、約 10 秒間隔の取得は SQLite バックエンドの Durable Object `MaidPoller` の alarm で行います。既存の 1 分 cron は、alarm が消えていたら張り直します。
 
 ```
-Discord (guild text / threads / configured DMs)
-        |  ~10s Durable Object alarm
+Discord Gateway (optional, PaonSV) --MESSAGE_CREATE--> Worker
+Discord REST poll (Durable Object, ~10s; gateway 生存中は ~60s)
         v
      Worker + D1  --POST MAID_WAKE_URL-->  Grok Bot
         ^                                      |
@@ -178,6 +178,7 @@ pnpm exec wrangler secret put MAID_API_KEY
 | `MAID_WAKE_URL` | 脳を起こす https webhook |
 | `MAID_WAKE_SECRET` | wake POST の `Authorization: Bearer` |
 | `MAID_API_KEY` | `/maid/reply` などの Bearer |
+| `MAID_GATEWAY_SECRET` | Gateway リレーの `/maid/gateway/*` Bearer |
 | `DISCORD_MAID_BOT_USER_ID` | 既定 `687197848978063377` |
 | `MAID_PUBLIC_BASE_URL` | wake payload の `reply_endpoint` に使う Worker の公開 URL |
 | `MAID_DM_USER_IDS` | カンマ区切りの DM 相手ユーザー ID（D1 の一覧と併用） |
@@ -186,7 +187,7 @@ pnpm exec wrangler secret put MAID_API_KEY
 | `MAID_CONSECUTIVE_REPLY_LIMIT` | 同上。既定 3 |
 | `MAID_TURN_TTL_MS` | 同上。既定 15 分 |
 
-メイド Bot でも Message Content Intent をオンにし、View Channels / Send Messages / Read Message History を付けてサーバーへ招待します。Gateway 接続は使いません。
+メイド Bot でも Message Content Intent をオンにし、View Channels / Send Messages / Read Message History を付けてサーバーへ招待します。通常の取得は REST ポーリングです。任意で PaonSV 上の Gateway リレーを足すと、Bot が ONLINE になりメッセージを即時転送します。Gateway が止まっても Durable Object のポーリングがフォールバックします。
 
 ### DM 相手の追加
 
@@ -223,6 +224,46 @@ curl -sS -X POST "$WORKER/maid/reply" \
 - 2000 文字を超える本文は分割します。メンションは返信相手だけ許可し、`@everyone` とロールは付けません。
 
 wake の JSON は `{ event, turn_id, guild, channel, trigger_message_id, messages, reply_endpoint }` です。`messages` は直近およそ 15 件で、長い本文は切り詰めます。
+
+### Gateway リレー（任意、PaonSV）
+
+自宅サーバー PaonSV で常時接続し、Bot を ONLINE 表示します。受信ポートは不要です。Worker 側に `MAID_GATEWAY_SECRET` を入れてから、リレーを起動します。
+
+```bash
+pnpm exec wrangler secret put MAID_GATEWAY_SECRET
+```
+
+Gateway が `POST /maid/gateway/heartbeat` を約 30 秒ごとに送り、90 秒以内ならポーリング間隔は約 60 秒の安全網になります。心拍が途切れると自動で約 10 秒に戻ります。状態は `GET /maid/gateway/status`（`MAID_API_KEY` または `MAID_GATEWAY_SECRET`）で見られます。Gateway 経由の DM は、事前登録がなくても受け付けます。
+
+PaonSV（Ubuntu 24.04 x86_64）への導入:
+
+```bash
+# Node.js 22
+curl -fsSL https://deb.nodesource.com/setup_22.x | sudo -E bash -
+sudo apt-get install -y nodejs git
+
+git clone https://github.com/katsuji3197/agent-relay.git
+cd agent-relay
+
+sudo useradd --system --home /opt/agent-relay-gateway --shell /usr/sbin/nologin agent-relay-gateway
+sudo mkdir -p /opt/agent-relay-gateway
+sudo cp -a gateway/. /opt/agent-relay-gateway/
+cd /opt/agent-relay-gateway
+sudo npm ci
+sudo npm run build
+sudo chown -R agent-relay-gateway:agent-relay-gateway /opt/agent-relay-gateway
+
+sudo cp /opt/agent-relay-gateway/agent-relay-gateway.env.example /etc/agent-relay-gateway.env
+sudo chmod 600 /etc/agent-relay-gateway.env
+sudoedit /etc/agent-relay-gateway.env
+
+sudo cp /opt/agent-relay-gateway/systemd/agent-relay-gateway.service /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now agent-relay-gateway
+sudo systemctl status agent-relay-gateway
+```
+
+環境ファイルの権限は `600` です。サービスは専用ユーザー `agent-relay-gateway` で動き、`Restart=always` / `RestartSec=5` です。
 
 ### 手動デプロイ手順（この変更を載せるとき）
 

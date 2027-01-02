@@ -29,6 +29,12 @@ jobs:
           sqlite3 --version
           pnpm test
 
+      - name: Gateway build
+        working-directory: gateway
+        run: |
+          npm ci
+          npm run build
+
       - uses: hashicorp/setup-terraform@v3
         with:
           terraform_version: "1.10.5"

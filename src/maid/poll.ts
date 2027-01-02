@@ -2,25 +2,17 @@ import { parseAllowlist } from "../policy";
 import type { Env } from "../types";
 import { DiscordRateLimitError } from "./rate-limit";
 import type { MaidDiscordApi } from "./discord";
+import { maybeWakeChannel, observeMessage } from "./ingest";
 import {
-  buildWakePayload,
   channelHasNewMessages,
   compareSnowflakes,
-  decideChannelWake,
   DEFAULT_MAID_BOT_USER_ID,
-  isBotAuthor,
   isPollableGuildTextChannel,
-  isReplyToMaid,
   isThreadChannel,
   isoFromMs,
-  maidDisplayName,
-  maidMentioned,
-  MAID_CONTEXT_MESSAGE_LIMIT,
   MAID_GUILD_REFRESH_MS,
   MAID_THREAD_REFRESH_MS,
-  mergeMaidConfig,
   parseDmUserIds,
-  replyEndpointFromBase,
   replyTargetId,
   startingMaidCursor,
 } from "./policy";
@@ -28,7 +20,6 @@ import type { MaidStore } from "./store";
 import type {
   MaidChannel,
   MaidDiscordChannel,
-  MaidDiscordMessage,
   MaidDmUser,
   MaidObservedMessage,
 } from "./types";
@@ -64,31 +55,6 @@ function channelMetadataChanged(
     flags.isDm !== existing.is_dm ||
     flags.isThread !== existing.is_thread
   );
-}
-
-function observeMessage(
-  message: MaidDiscordMessage,
-  channel: MaidChannel,
-  maidUserId: string,
-  owners: Set<string>,
-  replyAuthorId: string | null,
-): MaidObservedMessage | null {
-  const author = message.author;
-  if (!author?.id) return null;
-  return {
-    id: message.id,
-    channel_id: channel.id,
-    guild_id: channel.guild_id,
-    author_id: author.id,
-    author_name: maidDisplayName(author),
-    is_bot: isBotAuthor(message),
-    is_owner: owners.has(author.id),
-    content: message.content ?? "",
-    reply_to: replyTargetId(message),
-    created_at: message.timestamp ?? isoFromMs(Date.now()),
-    mentioned_maid: maidMentioned(message, maidUserId),
-    reply_to_maid: isReplyToMaid(message, maidUserId, replyAuthorId),
-  };
 }
 
 async function resolveMaidUserId(
@@ -231,91 +197,6 @@ async function ingestChannelMessages(
   return observed;
 }
 
-async function maybeWakeChannel(
-  deps: MaidPollDeps,
-  channel: MaidChannel,
-  newMessages: MaidObservedMessage[],
-  guildName: string | null,
-  nowMs: number,
-): Promise<void> {
-  const config = mergeMaidConfig(
-    deps.tick?.config ?? (await deps.store.getConfigMap()),
-    deps.env,
-  );
-  const nowIso = isoFromMs(nowMs);
-  const pending = await deps.store.getPendingTurnForChannel(channel.id, nowIso);
-  const hourAgo = isoFromMs(nowMs - 60 * 60 * 1000);
-  const hourlyWakes = await deps.store.countTurnsSince(hourAgo);
-  const fresh = deps.tick?.channels.get(channel.id) ?? channel;
-
-  const decision = decideChannelWake({
-    channel: fresh,
-    newMessages,
-    pendingTurn: Boolean(pending),
-    hourlyWakes,
-    config,
-    nowMs,
-  });
-  if (!decision.wake) return;
-
-  const existing = await deps.store.getTurnByTrigger(decision.trigger.id);
-  if (existing) return;
-
-  const turnId = crypto.randomUUID();
-  const inserted = await deps.store.insertTurn({
-    id: turnId,
-    channel_id: channel.id,
-    guild_id: channel.guild_id,
-    trigger_message_id: decision.trigger.id,
-    event: decision.event,
-    status: "pending",
-    wake_ok: null,
-    wake_status: null,
-    wake_error: null,
-    created_at: nowIso,
-    expires_at: isoFromMs(nowMs + config.turnTtlMs),
-    closed_at: null,
-  });
-  if (!inserted) return;
-
-  await deps.store.markChannelWake(channel.id, nowIso);
-
-  if (decision.event === "direct") {
-    try {
-      await deps.discord.sendTyping(channel.id);
-    } catch (error) {
-      console.error("maid typing failed", channel.id, error);
-    }
-  }
-
-  const recent = await deps.store.listRecentMessages(
-    channel.id,
-    MAID_CONTEXT_MESSAGE_LIMIT,
-  );
-  const payload = buildWakePayload({
-    event: decision.event,
-    turnId,
-    guild: channel.guild_id
-      ? { id: channel.guild_id, name: guildName ?? "" }
-      : null,
-    channel: fresh,
-    triggerMessageId: decision.trigger.id,
-    messages: recent,
-    replyEndpoint: replyEndpointFromBase(deps.env.MAID_PUBLIC_BASE_URL),
-  });
-
-  const wake = deps.wake ?? postMaidWake;
-  const result = await wake(
-    deps.env.MAID_WAKE_URL,
-    deps.env.MAID_WAKE_SECRET,
-    payload,
-  );
-  await deps.store.updateTurnWake(turnId, result);
-  if (!result.ok) {
-    console.error("maid wake failed", turnId, result.error);
-  }
-}
-
 async function pollOneChannel(
   deps: MaidPollDeps,
   raw: MaidDiscordChannel,
@@ -358,7 +239,14 @@ async function pollOneChannel(
     }
     return;
   }
-  await maybeWakeChannel(deps, channel, observed, guildName, nowMs);
+  await maybeWakeChannel(
+    deps,
+    channel,
+    observed,
+    guildName,
+    nowMs,
+    deps.tick?.config,
+  );
 }
 
 async function pollGuild(

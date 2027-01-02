@@ -63,4 +63,5 @@ export type Env = {
   MAID_HOURLY_WAKE_CAP?: string;
   MAID_CONSECUTIVE_REPLY_LIMIT?: string;
   MAID_TURN_TTL_MS?: string;
+  MAID_GATEWAY_SECRET?: string;
 };

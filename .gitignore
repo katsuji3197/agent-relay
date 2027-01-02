@@ -1,5 +1,7 @@
 node_modules/
 dist/
+gateway/node_modules/
+gateway/dist/
 .wrangler/
 .dev.vars
 .dev.vars.*
